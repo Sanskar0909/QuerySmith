@@ -14,6 +14,7 @@
 
         <postgresql.version>42.7.11</postgresql.version>
         <picocli.version>4.7.7</picocli.version>
+        <jackson.version>3.1.4</jackson.version>
         <junit.version>6.0.3</junit.version>
         <testcontainers.version>2.0.5</testcontainers.version>
         <slf4j.version>2.0.17</slf4j.version>
@@ -46,6 +47,15 @@
             <groupId>info.picocli</groupId>
             <artifactId>picocli</artifactId>
             <version>${picocli.version}</version>
+        </dependency>
+
+        <!-- Reads plans as JSON (EXPLAIN (FORMAT JSON)): each step's table,
+             alias and conditions come as separate fields, so nothing has to
+             be cut out of a line of text. -->
+        <dependency>
+            <groupId>tools.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+            <version>${jackson.version}</version>
         </dependency>
 
         <dependency>

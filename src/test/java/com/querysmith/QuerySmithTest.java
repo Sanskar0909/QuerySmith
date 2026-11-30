@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import picocli.CommandLine;
 
@@ -21,8 +22,11 @@ class QuerySmithTest {
         assertTrue(run.err().contains("Missing command"), run.err());
     }
 
-    // Assumes QUERYSMITH_DB is not set where the tests run.
+    // With QUERYSMITH_DB set, as the README has you do for the lab, --db is
+    // not missing at all, and top runs.
     @Test
+    @DisabledIfEnvironmentVariable(named = "QUERYSMITH_DB", matches = ".*\\S.*",
+            disabledReason = "QUERYSMITH_DB is set, so --db is never missing")
     void topWithoutDbIsAUsageError() {
         Cli.Run run = Cli.run("top");
 

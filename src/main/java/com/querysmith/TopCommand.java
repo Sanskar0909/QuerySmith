@@ -2,12 +2,8 @@ package com.querysmith;
 
 import java.io.PrintWriter;
 import java.sql.Connection;
-import java.sql.DriverManager;
-import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.util.List;
-import java.util.Properties;
 import java.util.concurrent.Callable;
 
 import picocli.CommandLine.Command;
@@ -60,16 +56,10 @@ final class TopCommand implements Callable<Integer> {
 
         PrintWriter out = spec.commandLine().getOut();
         PrintWriter err = spec.commandLine().getErr();
-        try (Connection conn = connect(db)) {
-            String login;
-            try (Statement st = conn.createStatement();
-                    ResultSet rs = st.executeQuery(
-                            // server_version reads like "18.6 (Debian 18.6-1.pgdg13+2)"; keep the "18.6".
-                            "SELECT current_user, current_database(), split_part(current_setting('server_version'), ' ', 1)")) {
-                rs.next();
-                login = rs.getString(1);
-                out.printf("Connected as %s to %s (PostgreSQL %s)%n%n", login, rs.getString(2), rs.getString(3));
-            }
+        try (Connection conn = Database.connect(db)) {
+            Database.Connected connected = Database.connected(conn);
+            String login = connected.login();
+            out.printf("%s%n%n", connected.line());
 
             // Before anything else is run: docs/DESIGN.md, M2.
             List<String> changeable = LoginCheck.changeableTables(conn);
@@ -84,13 +74,5 @@ final class TopCommand implements Callable<Integer> {
             out.flush();
         }
         return 0;
-    }
-
-    private static Connection connect(String url) throws SQLException {
-        Properties props = new Properties();
-        // Shows as application_name in pg_stat_activity, so whoever looks at
-        // the database's live connections can see which one is this tool.
-        props.setProperty("ApplicationName", "querysmith");
-        return DriverManager.getConnection(url, props);
     }
 }
