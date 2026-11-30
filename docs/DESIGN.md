@@ -1,6 +1,6 @@
 # QuerySmith — design
 
-Last updated 2026-10-28. When a decision here changes, this file changes with it.
+Last updated 2026-10-30. When a decision here changes, this file changes with it.
 
 ## What it is
 
@@ -170,6 +170,21 @@ Each ends with something that runs.
     - A histogram only, no value commoner than the rest
       (`order_items.order_id`, `products.id`): one value, the middle of the
       histogram, timed once.
+- Design question: how does the tool know what a `$1` is compared with?
+  - From the plan without values, with `VERBOSE`: every column is written
+    with its table's alias, and every step that reads a table names the
+    table behind the alias (`Seq Scan on public.support_tickets t`, then
+    `Filter: (t.status = $1)`). The plan is read as JSON, where the table,
+    the alias and each condition are separate fields.
+  - A `$` is filled only when every place it appears compares it with `=` to
+    a table's own column, either way round. `((email)::text = $2)` counts:
+    the column is only changed to text to be compared. Compared with two
+    different columns, inside a function, in a range or a list, or with a
+    column of a `WITH` query's result: not filled, and the report quotes the
+    plan's line (`Filter: (lower(customers.email) = $1)`).
+  - A `LIMIT` never shows in a plan, so the query text is read for it: the
+    last `LIMIT $n`, followed by nothing or by an `OFFSET`.
+  - Needs Postgres 16 or later, the first with `EXPLAIN (GENERIC_PLAN)`.
 - Design question: what if a `$1` cannot be filled from the database?
   - Decided 2026-10-21: the query keeps its place in the report with its plan
     without values (`EXPLAIN (GENERIC_PLAN)`), labelled estimated, and the
@@ -235,6 +250,26 @@ Each ends with something that runs.
   - The limit is not only about the tool's own load. In the lab, while the
     tool held a read of `orders` for 6 s, an `ALTER TABLE` waited behind it,
     and the shop's one-row read waited 4 s behind the `ALTER TABLE`.
+  - Planning a query and reading a sample of a table take the same light
+    lock as a read, and wait behind a migration's lock like one. So the plan
+    without values and the reading of values go under the same read-only
+    transaction and the same two limits as a timed run.
+- How the runs are made, decided 2026-10-30:
+  - At most two: every `$` at its first value (the commonest, when it has
+    one), then every `$` at its second (the typical or least common one),
+    or at its first again when it has only one. The same values twice are
+    run once. With several `$`s, mixing them (one commonest, another
+    typical) would mean up to four runs for two `$`s.
+  - The plan without values is added only when no run gave a plan: a `$`
+    was not filled, the query was not started, or every run was stopped or
+    refused. When one run is stopped and the other measured, the measured
+    plan says more than an estimate.
+  - In the lab, `querysmith explain 3` (closed tickets per customer) takes
+    about 500 ms with `closed` (300,000 tickets) and 15 ms with `open`
+    (2,000), both with `LIMIT 10`. Without an index the value barely
+    matters: `explain 2` gives customer 1 about 60 ms and customer 16540
+    about 43 ms, both reading every order. A first run can be ten times
+    slower, before the table is in memory (M7).
 - Must not happen: the tool changes data, or runs a ten-minute query on a live database.
 
 **M4 — Read the plan.** The plan as a tree in Java, and what went wrong in it.
@@ -307,12 +342,13 @@ database.
 | Refuse a login that can change data, rather than warn | A read-only login is the safety net: if the tool has a bug and runs an `UPDATE`, Postgres refuses it. It also keeps the tool's login separate from the application's, which the rule above depends on. A warning fixes neither; it only reports them. |
 | A `$1` is filled twice: with the commonest value and with a typical one | The same query can be fast for one value and slow for another, and an index chosen on one value can be wrong for the other. In the lab, an index on `orders (customer_id)` takes customer 4242 (51 orders, not among the commonest) from 42 ms to 0.4 ms, but customer 1 (43,405 orders, the commonest) still takes 9 to 25 ms. Tested on customer 4242 alone, that index looks as good as `(customer_id, created_at DESC)`, which makes both under 0.1 ms. Two values and not more, because each one is another real run of the query on a live database. |
 | Every run is a read inside a read-only transaction, with a time limit and a lock limit | A text check alone is fooled: `WITH x AS (UPDATE ...) SELECT ...` starts like a read. The read-only transaction judges what a statement does, and refused every write tried in the lab, including `nextval()` and row locks. Row locks are refused because they make the application's own updates wait: in the lab, an `UPDATE` waited for as long as a `FOR UPDATE` was held. The time limit also caps how long the tool can hold up a migration, and everyone queued behind it. |
+| Plain statements go to Postgres in one step (`preferQueryMode=extendedForPrepared`) | By default the driver sends every statement in two steps, the SQL and then its values, and Postgres then asks for a value for each `$1`, which a plan without values does not have. With this setting only plain statements go in one step. A `PreparedStatement`, which every run with values uses, still sends its values separately, so a value is never pasted into the SQL. |
 | Lab on Postgres 18 | Current major version; HypoPG is packaged for it. |
 
 ## How it is checked
 
 - **Each milestone:** its outcome is shown running in the terminal against the lab.
-- **M3:** an `UPDATE`, a `SELECT pg_sleep(600)` and a `SELECT ... FOR UPDATE` are planted in the query list. No rows change, the sleep is cut off, each refusal is reported.
+- **M3:** an `UPDATE`, a `SELECT pg_sleep(600)` and a `SELECT ... FOR UPDATE` are planted in the query list. No rows change, the sleep is never started (its `$1` cannot be filled), each refusal is reported. A run that goes past the limit is stopped: planted as fast for a typical customer, then timed with customer 1, whose 43,405 orders are paired with each other.
 - **M4:** saved plans as test fixtures with hand-worked expected values, including a repeated step, a parallel step and a step that never ran.
 - **M5, M7:** for every planted problem the tool's verdict matches `lab/ANSWERS.md`, and at least one planted bad index is rejected.
 - **M7:** the same benchmark run twice; the reported spread covers the difference between the two runs.

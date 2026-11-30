@@ -38,7 +38,8 @@ final class TestDatabase {
     static Connection connect(String login, String database) throws SQLException {
         PostgreSQLContainer pg = container();
         String url = "jdbc:postgresql://" + pg.getHost() + ":" + pg.getMappedPort(5432) + "/" + database;
-        Properties props = new Properties();
+        // The tool's own driver settings, so the tests see what it sees.
+        Properties props = Database.properties();
         props.setProperty("user", login);
         props.setProperty("password", login);
         // A test whose code under test forgot its time limit fails after

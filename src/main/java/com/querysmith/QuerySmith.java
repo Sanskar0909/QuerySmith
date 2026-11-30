@@ -11,7 +11,7 @@ import picocli.CommandLine.Spec;
         mixinStandardHelpOptions = true,
         version = "querysmith 0.1.0",
         description = "Finds the queries costing a Postgres database the most, and why.",
-        subcommands = TopCommand.class)
+        subcommands = {TopCommand.class, ExplainCommand.class})
 public final class QuerySmith implements Runnable {
 
     @Spec

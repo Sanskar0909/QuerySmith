@@ -1,11 +1,20 @@
 package com.querysmith;
 
-import java.sql.*;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.sql.Types;
 import java.time.Duration;
 import java.util.List;
 
+import org.postgresql.PGConnection;
+import org.postgresql.jdbc.PreferQueryMode;
+
 /**
- * One timed run of a query on a live database, made safe (docs/DESIGN.md, M3).
+ * One run of EXPLAIN on a live database, made safe (docs/DESIGN.md, M3):
+ * timed with values, or planned without them.
  *
  * The tool's login is already read-only (M2). Each run adds three more
  * guards, all ending with the run:
@@ -75,7 +84,64 @@ final class SafeRun {
      */
     static Outcome explainAnalyze(Connection conn, String query, List<String> values, Duration timeout)
             throws SQLException {
+        return explain(conn, timeout, () -> {
+            String SQLQuery = "EXPLAIN (ANALYZE, BUFFERS) " + query;
 
+            try (PreparedStatement ps = conn.prepareStatement(SQLQuery)) {
+                for(int i = 0; i < values.size(); i++) {
+                    ps.setObject(i+1, values.get(i), Types.OTHER);
+                }
+
+                try(ResultSet rs = ps.executeQuery()) {
+                    return lines(rs);
+                }
+            }
+        });
+    }
+
+    /**
+     * The plan without values, {@code EXPLAIN (GENERIC_PLAN)}, under the same
+     * guards as {@link #explainAnalyze}. Nothing is run, but planning still
+     * takes a light lock on each table, and waits behind a migration's lock
+     * like any read.
+     *
+     * Every guess in it is for an average value, so it is an estimate only.
+     * Needs Postgres 16 or later.
+     *
+     * @param query as pg_stat_statements wrote it, with {@code $1},
+     *              {@code $2} left in
+     */
+    static Outcome genericPlan(Connection conn, String query, Duration timeout) throws SQLException {
+        return explain(conn, timeout, () -> plain(conn, "EXPLAIN (GENERIC_PLAN) " + query));
+    }
+
+    /**
+     * The same plan as JSON, with every table and column named in full
+     * ({@code VERBOSE}), for ParamFinder to read.
+     */
+    static Outcome genericPlanJson(Connection conn, String query, Duration timeout) throws SQLException {
+        return explain(conn, timeout, () -> plain(conn, "EXPLAIN (GENERIC_PLAN, VERBOSE, FORMAT JSON) " + query));
+    }
+
+    /** Work to do inside the guards. */
+    interface Work<T> {
+        T run() throws SQLException;
+    }
+
+    /**
+     * Does {@code work} inside the three guards, then rolls back, whatever
+     * happened, and leaves the connection as it found it:
+     * <ol>
+     *   <li>a transaction, made read-only;</li>
+     *   <li>{@code statement_timeout} set to {@code timeout} and
+     *       {@code lock_timeout} to {@link #LOCK_WAIT}, for this transaction
+     *       only;</li>
+     *   <li>auto-commit put back as before, and no limits left behind.</li>
+     * </ol>
+     * Errors are thrown as they are. Values uses this too, so that reading a
+     * sample of a table cannot wait in line behind a migration either.
+     */
+    static <T> T guarded(Connection conn, Duration timeout, Work<T> work) throws SQLException {
         boolean autoCommitInitStatus = conn.getAutoCommit();
         conn.setAutoCommit(false);
         try {
@@ -84,28 +150,19 @@ final class SafeRun {
                 st.execute("SET LOCAL lock_timeout = " + LOCK_WAIT.toMillis());
                 st.execute("SET LOCAL statement_timeout = " + timeout.toMillis());
             }
+            return work.run();
+        }
+        finally {
+            conn.rollback();
+            if(autoCommitInitStatus)
+                conn.setAutoCommit(true);
+        }
+    }
 
-            String SQLQuery = "EXPLAIN (ANALYZE, BUFFERS) " + query;
-
-            try (PreparedStatement ps = conn.prepareStatement(SQLQuery)) {
-                for(int i = 0; i < values.size(); i++) {
-                    ps.setObject(i+1, values.get(i), Types.OTHER);
-                }
-
-                StringBuilder sb = new StringBuilder();
-                try(ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        if(!sb.isEmpty())
-                            sb.append("\n");
-
-                        sb.append(rs.getString(1));
-                    }
-                }
-
-                return new Plan(sb.toString());
-            }
-
-
+    /** One EXPLAIN inside the guards, with the errors on the outcomes above turned into those outcomes. */
+    private static Outcome explain(Connection conn, Duration timeout, Work<String> explain) throws SQLException {
+        try {
+            return new Plan(guarded(conn, timeout, explain));
         } catch (SQLException e) {
             return switch (String.valueOf(e.getSQLState())) {
                 case "57014" -> new TimedOut();
@@ -114,10 +171,31 @@ final class SafeRun {
                 default -> throw e;
             };
         }
-        finally {
-            conn.rollback();
-            if(autoCommitInitStatus)
-                conn.setAutoCommit(true);
+    }
+
+    // A plain Statement, not a PreparedStatement: the driver would read any
+    // ? in the query as a placeholder, and the query's own $1 has no value.
+    // Sent in one step, or Postgres asks for that value (Database.properties).
+    private static String plain(Connection conn, String sql) throws SQLException {
+        if (conn.unwrap(PGConnection.class).getPreferQueryMode() != PreferQueryMode.EXTENDED_FOR_PREPARED) {
+            throw new IllegalStateException("the plan without values needs the driver setting "
+                    + "preferQueryMode=extendedForPrepared, which the tool sets itself: leave preferQueryMode "
+                    + "out of the --db URL");
         }
+        try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery(sql)) {
+            return lines(rs);
+        }
+    }
+
+    /** EXPLAIN's rows joined with "\n". */
+    private static String lines(ResultSet rs) throws SQLException {
+        StringBuilder sb = new StringBuilder();
+        while (rs.next()) {
+            if(!sb.isEmpty())
+                sb.append("\n");
+
+            sb.append(rs.getString(1));
+        }
+        return sb.toString();
     }
 }

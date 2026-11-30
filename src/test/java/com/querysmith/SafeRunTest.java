@@ -177,6 +177,51 @@ class SafeRunTest {
         }
     }
 
+    // The query as pg_stat_statements stores it, $1 and all. Planned, not run.
+    @Test
+    void genericPlanNeedsNoValues() throws SQLException {
+        try (Connection tool = TestDatabase.connect("tool")) {
+            Plan plan = assertInstanceOf(Plan.class,
+                    SafeRun.genericPlan(tool, "SELECT name FROM products WHERE id = $1", LIMIT));
+
+            assertTrue(plan.text().contains("(id = $1)"), plan.text());
+            assertFalse(plan.text().contains("actual"), plan.text());
+            assertLeftAsItWas(tool);
+        }
+    }
+
+    // A ? in the query is an operator here (does the JSON have this key?),
+    // not a placeholder, and has to reach Postgres as it is.
+    @Test
+    void genericPlanJsonLeavesQuestionMarksAlone() throws SQLException {
+        try (Connection tool = TestDatabase.connect("tool")) {
+            Plan plan = assertInstanceOf(Plan.class, SafeRun.genericPlanJson(tool,
+                    "SELECT name FROM products WHERE id = $1 AND '{\"a\": 1}'::jsonb ? $2", LIMIT));
+
+            assertTrue(plan.text().startsWith("["), plan.text());
+            assertTrue(plan.text().contains("\"Relation Name\": \"products\""), plan.text());
+        }
+    }
+
+    // Planning takes a lock too, so the plan without values gets the same
+    // lock limit as a timed run.
+    @Test
+    void genericPlanGivesUpOnALockedTable() throws SQLException {
+        try (Connection migration = TestDatabase.connect("app");
+             Connection tool = TestDatabase.connect("tool")) {
+            migration.setAutoCommit(false);
+            TestDatabase.execute(migration, "LOCK TABLE products IN ACCESS EXCLUSIVE MODE");
+
+            long start = System.nanoTime();
+            Outcome out = SafeRun.genericPlan(tool, "SELECT name FROM products WHERE id = $1", LIMIT);
+            Duration took = Duration.ofNanos(System.nanoTime() - start);
+            migration.rollback();
+
+            assertInstanceOf(Locked.class, out);
+            assertTrue(took.compareTo(Duration.ofSeconds(4)) < 0, "took " + took);
+        }
+    }
+
     private static void assertLeftAsItWas(Connection conn) throws SQLException {
         assertTrue(conn.getAutoCommit(), "auto-commit is off");
         assertEquals("0", text(conn, "SHOW statement_timeout"));
