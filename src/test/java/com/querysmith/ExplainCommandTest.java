@@ -162,6 +162,7 @@ class ExplainCommandTest {
         String out = explain(TICKETS);
 
         assertTrue(out.contains("Finding: the statistics on ex_tickets are out of date"), out);
+        assertTrue(out.contains("Seq Scan on ex_tickets expected 1 row per loop and returned 18,810."), out);
         assertTrue(out.contains("Measured with $1 = closed"), out);
         assertTrue(out.contains("Measured with $1 = open"), out);
     }

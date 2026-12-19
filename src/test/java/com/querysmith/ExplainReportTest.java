@@ -43,18 +43,51 @@ class ExplainReportTest {
 
     @Test
     void eachPlanSaysHowItWasGot() {
+        String json = """
+                [{"Plan":{"Node Type":"Seq Scan","Relation Name":"orders","Plan Rows":1,
+                  "Actual Rows":20,"Actual Loops":1},"Execution Time":0.2}]
+                """;
         String measured = report(new Explanation(null, List.of(CUSTOMER, LIMIT),
-                List.of(new Run(List.of("1", "20"), new Plan("Limit  (actual time=0.1..0.2)"))), null));
+                List.of(new Run(List.of("1", "20"), new Plan(json))), null));
         String estimated = report(new Explanation(ExplainReport.NOT_FILLED,
                 List.of(new Dollar(1, "Filter: (lower(customers.email) = $1)", List.of(),
                         "Filter: (lower(customers.email) = $1)", null)),
                 List.of(), new Plan("Seq Scan on customers")));
 
-        assertTrue(measured.contains("Measured with $1 = 1, $2 = 20" + NL + "  Limit  (actual time=0.1..0.2)"), measured);
+        assertTrue(measured.contains("Measured with $1 = 1, $2 = 20"), measured);
+        assertTrue(measured.contains("Seq Scan on orders expected 1 row per loop and returned 20."), measured);
+        assertTrue(measured.contains("Plan (Execution Time: 0.2 ms)"), measured);
+        assertFalse(measured.contains("\"Node Type\""), measured);
         assertFalse(measured.contains("Estimated"), measured);
         assertTrue(estimated.contains("  $1  not filled  Filter: (lower(customers.email) = $1)"), estimated);
         assertTrue(estimated.contains("Estimated, without values"), estimated);
         assertFalse(estimated.contains("Measured"), estimated);
+    }
+
+    @Test
+    void measuredReportPrintsAllPlanFindingsAndReadableTree() {
+        String json = """
+                [{"Plan":{"Node Type":"Sort","Plan Rows":10,"Actual Rows":10,"Actual Total Time":222.5,"Actual Loops":1,
+                  "Sort Method":"external merge","Sort Space Type":"Disk","Sort Space Used":17680,"Plans":[
+                  {"Node Type":"Nested Loop","Plan Rows":1,"Actual Rows":300000,"Actual Total Time":132.5,"Actual Loops":1,"Plans":[
+                    {"Node Type":"Seq Scan","Relation Name":"orders","Plan Rows":600000,"Actual Rows":600000,
+                     "Actual Total Time":130.0,"Actual Loops":1,"Rows Removed by Filter":1400000},
+                    {"Node Type":"Index Scan","Relation Name":"customers","Alias":"c","Plan Rows":1,"Actual Rows":1,
+                     "Actual Total Time":0.000,"Actual Loops":300000}
+                  ]}
+                ]},"Execution Time":234.0}]
+                """;
+        String out = report(new Explanation(null, List.of(CUSTOMER, LIMIT),
+                List.of(new Run(List.of("1", "20"), new Plan(json))), null));
+
+        assertTrue(out.contains("Sort spilled to disk (external merge, 17,680 kB)."), out);
+        assertTrue(out.contains("Seq Scan on orders discarded 1,400,000 of 2,000,000 rows read (70%)."), out);
+        assertTrue(out.contains("Index Scan on customers c ran 300,000 times (per-loop time rounded to 0.000 ms)."), out);
+        assertTrue(out.contains("Plan (Execution Time: 234.0 ms)"), out);
+        assertTrue(out.contains("own 90.0 ms"), out);
+        assertTrue(out.contains("[disk 17,680 kB]"), out);
+        assertTrue(out.contains("rows 1 x 300,000 loops"), out);
+        assertFalse(out.contains("\"Node Type\""), out);
     }
 
     @Test

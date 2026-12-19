@@ -52,13 +52,10 @@ the machine can reach it.
 in `shared_preload_libraries` in the compose file. Creating the extension
 without that line gives an error the first time the list is read.
 
-**Parallel workers and JIT are switched off.** Both are on by default in real
-Postgres. With parallel workers on, a scan of a large table can show as a
-`Gather` step over a `Parallel Seq Scan`, with numbers reported per worker
-instead of in total. They are off so the first plans are readable, and they
-come back on at M4, where reading those plans is the point. Parallel workers
-usually make large scans faster, so lab timings are probably higher than a
-default Postgres would show. That was not measured.
+**Parallel workers and JIT use Postgres defaults (on from M4 onward).** They
+were switched off through M3 so the first plans stayed single-process, and came
+back on at M4 so QuerySmith handles `Gather` / `Parallel Seq Scan` plans with
+per-worker numbers.
 
 **Three logins.**
 

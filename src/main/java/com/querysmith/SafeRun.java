@@ -38,7 +38,7 @@ final class SafeRun {
     /** What one run gave back. */
     sealed interface Outcome {}
 
-    /** The plan as EXPLAIN ANALYZE printed it: its rows joined with "\n". */
+    /** The plan as PostgreSQL returned it, with output rows joined by "\n". */
     record Plan(String text) implements Outcome {}
 
     /** Stopped by the time limit. Postgres's error code 57014. */
@@ -56,14 +56,14 @@ final class SafeRun {
     record Refused(String reason) implements Outcome {}
 
     /**
-     * Runs {@code EXPLAIN (ANALYZE, BUFFERS)} on the query, safely.
+     * Runs {@code EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)} on the query, safely.
      *
      * <ol>
      *   <li>Starts a transaction and makes it read-only.</li>
      *   <li>Sets {@code statement_timeout} to {@code timeout} and
      *       {@code lock_timeout} to {@link #LOCK_WAIT}, for this transaction
      *       only.</li>
-     *   <li>Runs {@code EXPLAIN (ANALYZE, BUFFERS) } followed by the query.
+     *   <li>Runs {@code EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) } followed by the query.
      *       Each {@code ?} gets the value at the same position in
      *       {@code values}, handed over as a placeholder and never pasted into
      *       the SQL. No type is given with it, so Postgres takes the type from
@@ -85,7 +85,7 @@ final class SafeRun {
     static Outcome explainAnalyze(Connection conn, String query, List<String> values, Duration timeout)
             throws SQLException {
         return explain(conn, timeout, () -> {
-            String SQLQuery = "EXPLAIN (ANALYZE, BUFFERS) " + query;
+            String SQLQuery = "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query;
 
             try (PreparedStatement ps = conn.prepareStatement(SQLQuery)) {
                 for(int i = 0; i < values.size(); i++) {

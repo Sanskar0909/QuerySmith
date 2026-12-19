@@ -1,10 +1,12 @@
 package com.querysmith;
 
 import java.math.BigDecimal;
+import java.text.NumberFormat;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.OptionalDouble;
 import java.util.stream.Collectors;
 
 import com.querysmith.SafeRun.Locked;
@@ -87,7 +89,16 @@ final class ExplainReport {
             switch (run.outcome()) {
                 case Plan plan -> {
                     out.append(line("Measured%s", with.isEmpty() ? "" : " with " + with));
-                    out.append(indented(plan.text(), "  "));
+                    PlanNode root = PlanNode.parse(plan.text());
+                    List<String> findings = planFindings(root);
+                    if (!findings.isEmpty()) {
+                        out.append(line("  Findings"));
+                        for (String finding : findings) {
+                            out.append(line("    - %s", finding));
+                        }
+                        out.append(nl());
+                    }
+                    out.append(planTree(root, PlanNode.executionTime(plan.text())));
                 }
                 case TimedOut _ -> out.append(line("Stopped%s: still running after %s, the limit.",
                         with.isEmpty() ? "" : " with " + with, seconds(limit)));
@@ -113,6 +124,123 @@ final class ExplainReport {
             }
         }
         return out.toString();
+    }
+
+    private static List<String> planFindings(PlanNode root) {
+        List<String> findings = new ArrayList<>();
+        for (PlanNode node : root.rowEstimateFindings()) {
+            findings.add(rowEstimateFinding(node));
+        }
+        for (PlanNode node : root.diskSortFindings()) {
+            PlanNode.SortInfo sort = node.sortInfo().orElseThrow();
+            String method = sort.method().isEmpty() ? "" : sort.method() + ", ";
+            findings.add(String.format(Locale.ROOT, "%s spilled to disk (%s%,d kB).",
+                    stepName(node), method, sort.spaceUsedKb()));
+        }
+        for (PlanNode node : root.filterDiscardFindings()) {
+            double removed = node.totalRowsRemovedByFilter().orElseThrow();
+            double total = removed + node.totalRowsReturned().orElseThrow();
+            long pct = Math.round(100.0 * removed / total);
+            findings.add(String.format(Locale.ROOT, "%s discarded %s of %s rows read (%d%%).",
+                    stepName(node), formatNumber(removed), formatNumber(total), pct));
+        }
+        for (PlanNode node : root.roundedTimeFindings()) {
+            findings.add(String.format(Locale.ROOT,
+                    "%s ran %,d times (per-loop time rounded to 0.000 ms).",
+                    stepName(node), node.actualLoops().orElseThrow()));
+        }
+        return findings;
+    }
+
+    private static String rowEstimateFinding(PlanNode node) {
+        return String.format(Locale.ROOT, "%s expected %,d %s per loop and returned %s.",
+                stepName(node), node.planRows(),
+                node.planRows() == 1 ? "row" : "rows",
+                formatNumber(node.actualRows().orElseThrow()));
+    }
+
+    private static String planTree(PlanNode root, OptionalDouble executionTimeMs) {
+        StringBuilder out = new StringBuilder();
+        if (executionTimeMs.isPresent()) {
+            out.append(line("  Plan (Execution Time: %.1f ms)", executionTimeMs.getAsDouble()));
+        } else {
+            out.append(line("  Plan"));
+        }
+        List<String[]> rows = new ArrayList<>();
+        collectTreeRows(root, 0, rows);
+        int[] widths = new int[3];
+        for (String[] row : rows) {
+            for (int c = 0; c < 3; c++) {
+                widths[c] = Math.max(widths[c], row[c].length());
+            }
+        }
+        for (String[] row : rows) {
+            StringBuilder lineText = new StringBuilder("    ")
+                    .append(pad(row[0], widths[0])).append("  ")
+                    .append(pad(row[1], widths[1])).append("  ")
+                    .append(pad(row[2], widths[2])).append("  ")
+                    .append(row[3]);
+            if (!row[4].isEmpty()) {
+                lineText.append("  ").append(row[4]);
+            }
+            out.append(line("%s", lineText.toString().stripTrailing()));
+        }
+        return out.toString();
+    }
+
+    private static void collectTreeRows(PlanNode node, int depth, List<String[]> rows) {
+        String prefix = depth == 0 ? "" : "  ".repeat(depth) + "-> ";
+        String label = prefix + stepName(node);
+        String own = "own " + formatMs(node.ownTime());
+        String total = "total " + formatMs(node.totalTimeAcrossLoops());
+        String count = formatRows(node);
+        List<String> tags = new ArrayList<>();
+        if (node.spilledToDisk()) {
+            tags.add(String.format(Locale.ROOT, "[disk %,d kB]", node.sortInfo().orElseThrow().spaceUsedKb()));
+        }
+        if (node.discardsTooManyRows()) {
+            tags.add("[discarded " + formatNumber(node.totalRowsRemovedByFilter().orElseThrow()) + "]");
+        }
+        rows.add(new String[] {label, own, total, count, String.join(" ", tags)});
+        for (PlanNode child : node.children()) {
+            collectTreeRows(child, depth + 1, rows);
+        }
+    }
+
+    private static String stepName(PlanNode node) {
+        String name = (node.parallelAware() ? "Parallel " : "") + node.type();
+        if (!node.relation().isEmpty()) {
+            name += " on " + node.relation();
+        }
+        if (!node.alias().isEmpty() && !node.alias().equals(node.relation())) {
+            name += " " + node.alias();
+        }
+        return name;
+    }
+
+    private static String formatMs(OptionalDouble ms) {
+        return ms.isPresent() ? String.format(Locale.ROOT, "%.1f ms", ms.getAsDouble()) : "?";
+    }
+
+    private static String formatRows(PlanNode node) {
+        if (node.actualLoops().isPresent() && node.actualLoops().getAsLong() == 0) {
+            return "never executed";
+        }
+        if (node.actualRows().isEmpty()) {
+            return String.format(Locale.ROOT, "est. %,d rows", node.planRows());
+        }
+        long loops = node.actualLoops().orElse(1);
+        if (loops > 1) {
+            return String.format(Locale.ROOT, "rows %s x %,d loops",
+                    formatNumber(node.actualRows().getAsDouble()), loops);
+        }
+        return "rows " + formatNumber(node.actualRows().getAsDouble());
+    }
+
+    private static String formatNumber(double value) {
+        NumberFormat nf = NumberFormat.getNumberInstance(Locale.ROOT);
+        nf.setMaximumFractionDigits(2);
+        return nf.format(value);
     }
 
     // $1  orders.customer_id  1      commonest
