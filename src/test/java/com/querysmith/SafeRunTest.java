@@ -36,8 +36,7 @@ class SafeRunTest {
     void readComesBackWithItsTimedPlan() throws SQLException {
         Plan plan = assertInstanceOf(Plan.class, run("tool", "SELECT name FROM products WHERE id = ?", "1"));
 
-        // "actual" and "Execution Time" are only there when the query really ran.
-        assertTrue(plan.text().contains("actual"), plan.text());
+        assertEquals(1.0, PlanNode.parse(plan.text()).actualRows().orElseThrow());
         assertTrue(plan.text().contains("Execution Time"), plan.text());
         // The value is in the plan, so it reached Postgres.
         assertTrue(plan.text().contains("(id = 1)"), plan.text());

@@ -19,15 +19,8 @@ services:
       # this line the extension exists but records nothing.
       - -c
       - shared_preload_libraries=pg_stat_statements
-      # Two simplifications so the first plans you read have one step, not five.
-      # Both get switched back on at M4, where they become the lesson.
-      #   - no parallel workers: a scan shows as "Seq Scan", not "Gather" over
-      #     "Parallel Seq Scan" with per-worker numbers.
-      #   - no JIT: no extra "JIT:" block at the bottom of slow plans.
-      - -c
-      - max_parallel_workers_per_gather=0
-      - -c
-      - jit=off
+      # Parallel workers and JIT were switched off through M3 so the first plans
+      # stayed single-process; both are back on Postgres defaults from M4 onward.
     ports:
       # Host port 5433, so it does not clash with another Postgres on the
       # usual 5432.

@@ -1,0 +1,27 @@
+[
+  {
+    "Plan": {
+      "Node Type": "Limit",
+      "Plan Rows": 5,
+      "Actual Rows": 5.0,
+      "Actual Loops": 1,
+      "Plans": [
+        {
+          "Node Type": "Sort",
+          "Plan Rows": 44205,
+          "Actual Rows": 5.0,
+          "Actual Loops": 1,
+          "Plans": [
+            {
+              "Node Type": "Seq Scan",
+              "Relation Name": "orders",
+              "Plan Rows": 44205,
+              "Actual Rows": 43405.0,
+              "Actual Loops": 1
+            }
+          ]
+        }
+      ]
+    }
+  }
+]

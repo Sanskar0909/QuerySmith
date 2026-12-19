@@ -276,10 +276,31 @@ Each ends with something that runs.
 - Concepts: a plan is a tree of steps; a step can repeat thousands of times; a badly guessed row count.
 - Design question: how is a step modelled? How much time is each step itself responsible for?
 - Must not happen: a step that ran 300,000 times reported as taking 0.000 ms.
+- For a step known to have run to completion, flag positive row counts that
+  differ by a factor of 10 or more. Compare estimated and actual rows per
+  loop. If rows were expected and none were returned, report the counts
+  directly. Skip steps with no measurements or zero loops.
+- When a step may have stopped early, its observed rows give a lower bound.
+  Report an underestimate if those rows already meet the threshold.
 - Noted in M3: a step under a `Limit` hands on fewer rows than it guessed,
   because the guess assumes the step runs to the end (a Sort guessing 44,205
   rows and handing on 5). That is not a bad guess and must not be reported
   as one.
+- Decided for M4 findings:
+  - **Rounded-to-zero repeated steps:** Postgres rounds per-loop times to
+    `0.000 ms` even in JSON. When `actualTotalTime == 0.0` and `actualLoops > 1`
+    (e.g. `Index Scan on customers` at `0.000 ms × 300,000 loops`), its total
+    time across loops is treated as unknown (`empty`), never `0.000 ms`, which
+    also prevents its parent from falsely taking credit for that time.
+  - **Disk-spilling sorts:** flag any sort where `Sort Space Type` is `"Disk"`
+    (either on the node itself or on any parallel worker), reporting the method
+    and disk size in kB.
+  - **Filter-heavy scans:** multiply `Rows Removed by Filter` by `Actual Loops`
+    (per-worker in parallel plans) and flag when at least `10,000` rows were
+    removed and at least `50%` of scanned rows were discarded.
+  - **Report format:** `querysmith explain` prints the findings followed by a
+    compact indented plan tree built from `PlanNode` (own time, total time,
+    rows, loops), replacing the raw JSON dump.
 
 **M5 — Test an index, estimated.** `querysmith try "CREATE INDEX ..."`.
 - Concepts: indexes on more than one column and why order matters; pretend indexes.

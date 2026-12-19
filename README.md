@@ -43,8 +43,8 @@ Numbers invented to show the shape:
 | M1 | Every step done by hand, no code | done |
 | M2 | `querysmith top`: collect and rank | done |
 | M3 | `querysmith explain`: a real, timed plan, safely | done |
-| M4 | Read the plan | next |
-| M5 | Test an index, estimated | |
+| M4 | Read the plan | done |
+| M5 | Test an index, estimated | next |
 | M6 | LLM explains and suggests | |
 | M7 | Test an index, measured | |
 | M8 | Ship | |
@@ -112,46 +112,47 @@ PostgreSQL 16 or later.
 ./querysmith explain 3 --user shop_app --timeout 2   # each run may take 2 s instead of 5
 ```
 
-From the lab, with each plan cut to the step that reads the tickets:
+The measured report reads the PostgreSQL JSON plan into a tree, pulls out
+findings (bad row estimates, disk-spilling sorts, scans discarding most rows,
+and repeated steps whose per-loop time rounded to `0.000 ms`), and prints a
+compact indented plan with each step's own time:
 
 ```
-#3  shop_app · 11.1% of all database time · 53 calls · 630.1 ms each on average
+#2  shop_app · 19.1% of all database time · 192 calls · 58.7 ms each on average
 
-    SELECT c.email, count(*) AS closed_tickets
-    FROM support_tickets AS t
-    JOIN customers AS c ON c.id = t.customer_id
-    WHERE t.status = $1
-    GROUP BY c.email
-    ORDER BY count(*) DESC
+    SELECT id, status, total_cents, created_at
+    FROM orders
+    WHERE customer_id = $1
+    ORDER BY created_at DESC
     LIMIT $2
 
 Values for each $
-  $1  support_tickets.status  closed  commonest
-                              open    least common
-  $2  LIMIT                   10      rows per call: 530 rows over 53 calls
+  $1  orders.customer_id  1      commonest
+                          16540  typical
+  $2  LIMIT               20     rows per call: 3,689 rows over 192 calls
 
-Finding: the statistics on support_tickets are out of date, so these values come
-from a sample of its rows instead. Postgres still plans with the old statistics,
-so its guesses in the plans below can be far off. ANALYZE support_tickets would
-refresh them.
+Measured with $1 = 1, $2 = 20
+  Findings
+    - Seq Scan on orders discarded 1,956,895 of 2,000,300 rows read (98%).
 
-Measured with $1 = closed, $2 = 10
-  ...
-    ->  Seq Scan on support_tickets t  (cost=0.00..6597.00 rows=1 width=8) (actual time=0.056..15.729 rows=300000.00 loops=1)
-          Filter: (status = 'closed'::text)
-  Execution Time: 511.144 ms
+  Plan (Execution Time: 73.4 ms)
+    Limit                      own 0.0 ms   total 73.4 ms  rows 20
+      -> Sort                  own 5.1 ms   total 73.4 ms  rows 20
+        -> Seq Scan on orders  own 68.3 ms  total 68.3 ms  rows 43,405  [discarded 1,956,895]
 
-Measured with $1 = open, $2 = 10
-  ...
-    ->  Seq Scan on support_tickets t  (cost=0.00..6597.00 rows=302000 width=8) (actual time=0.005..6.064 rows=2000.00 loops=1)
-          Filter: (status = 'open'::text)
-  Execution Time: 15.852 ms
+Measured with $1 = 16540, $2 = 20
+  Findings
+    - Seq Scan on orders discarded 2,000,279 of 2,000,300 rows read (100%).
+
+  Plan (Execution Time: 41.8 ms)
+    Limit                      own 0.0 ms   total 41.8 ms  rows 20
+      -> Sort                  own 0.0 ms   total 41.8 ms  rows 20
+        -> Seq Scan on orders  own 41.8 ms  total 41.8 ms  rows 21  [discarded 2,000,279]
 ```
 
-The statistics still say every ticket is open. So for `closed` Postgres
-expected 1 ticket and found 300,000, and its plan looks up each ticket's
-customer one at a time, 300,000 times. For `open` it expected 302,000 and
-found 2,000.
+When a table's statistics are out of date (such as `support_tickets`), values
+come from a sample of its rows and the report flags both the stale statistics
+and any steps whose row estimates were off by 10x or more.
 
 Every run is made safe:
 - only a statement starting with `SELECT`, `WITH` or `VALUES` is tried;
