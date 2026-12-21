@@ -44,8 +44,8 @@ Numbers invented to show the shape:
 | M2 | `querysmith top`: collect and rank | done |
 | M3 | `querysmith explain`: a real, timed plan, safely | done |
 | M4 | Read the plan | done |
-| M5 | Test an index, estimated | next |
-| M6 | LLM explains and suggests | |
+| M5 | Test an index, estimated | done |
+| M6 | LLM explains and suggests | next |
 | M7 | Test an index, measured | |
 | M8 | Ship | |
 
@@ -166,6 +166,23 @@ A `$` is filled only where the plan compares it with `=` to a table's column
 (not `lower(email) = $1`, not `OFFSET $2`); a value is never made up. When a
 `$` cannot be filled, or nothing could be run, the report shows the plan
 without values instead, labelled estimated.
+
+## Run `querysmith try`
+
+`try "<CREATE INDEX ...>"` creates a pretend index in connection memory via
+HypoPG (no disk writes, read-only login), re-plans the top queries before and
+after with plain `EXPLAIN (FORMAT JSON)`, and reports estimated cost changes,
+regressions, and estimated index size:
+
+```bash
+./querysmith try "CREATE INDEX ON orders (customer_id, created_at DESC)" --user shop_app
+./querysmith try "CREATE INDEX ON customers (lower(email))" --user shop_app
+./querysmith try "CREATE INDEX ON orders (status)" --user shop_app
+```
+
+Every number is labelled **Estimated** (pretend indexes cannot be timed with
+`EXPLAIN ANALYZE`). Only a single `CREATE [UNIQUE] INDEX` statement is allowed,
+and `hypopg_reset()` always runs in `finally` so no pretend index leaks.
 
 ## Docs
 

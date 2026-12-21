@@ -100,6 +100,26 @@ final class SafeRun {
     }
 
     /**
+     * Plain {@code EXPLAIN (FORMAT JSON)} with real values bound, under the
+     * same guards as {@link #explainAnalyze}. Nothing executes, so HypoPG
+     * pretend indexes appear in this plan.
+     */
+    static Outcome explainJson(Connection conn, String query, List<String> values, Duration timeout)
+            throws SQLException {
+        return explain(conn, timeout, () -> {
+            String sql = "EXPLAIN (FORMAT JSON) " + query;
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                for (int i = 0; i < values.size(); i++) {
+                    ps.setObject(i + 1, values.get(i), Types.OTHER);
+                }
+                try (ResultSet rs = ps.executeQuery()) {
+                    return lines(rs);
+                }
+            }
+        });
+    }
+
+    /**
      * The plan without values, {@code EXPLAIN (GENERIC_PLAN)}, under the same
      * guards as {@link #explainAnalyze}. Nothing is run, but planning still
      * takes a light lock on each table, and waits behind a migration's lock

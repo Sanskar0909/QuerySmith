@@ -306,6 +306,24 @@ Each ends with something that runs.
 - Concepts: indexes on more than one column and why order matters; pretend indexes.
 - Design question: what would convince a sceptical reviewer the index is worth adding, or not?
 - Must not happen: recommending an index Postgres never uses; fixing one query while another gets worse.
+- Decided for M5:
+  - **Command & scope:** `querysmith try "CREATE INDEX ..." [--top 10] [--user <login>]`
+    tests the pretend index against the top N readable queries from
+    `pg_stat_statements`, using M3's real parameter values (commonest + typical)
+    when fillable and `EXPLAIN (GENERIC_PLAN)` when not. One run shows both
+    wins and regressions across the workload.
+  - **Measuring before vs. after:** compare root `Total Cost` from plain
+    `EXPLAIN (FORMAT JSON)` (HypoPG does not run in `EXPLAIN ANALYZE`). Check
+    whether Postgres actually used the pretend index by matching its HypoPG
+    `indexname` against `"Index Name"` in the plan tree.
+  - **Verdicts:** `IMPROVED` when cost drops by at least 5%, `REGRESSED` when
+    cost rises by at least 5%, `UNCHANGED` within ±5%. Always print estimated
+    index size (`hypopg_relation_size`) and note that writes on the table must
+    maintain the index.
+  - **Safety:** read-only `LoginCheck`, only allow `CREATE [UNIQUE] INDEX ...`
+    (single statement), plan inside `SafeRun.guarded(...)`, and always call
+    `SELECT hypopg_reset()` in `finally` because pretend indexes survive
+    `ROLLBACK`.
 
 **M6 — Explain and suggest.** An LLM gets the findings from M4 and returns an
 explanation plus index ideas, which go straight into M5.

@@ -1,12 +1,15 @@
 package com.querysmith;
 
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Properties;
 
+import org.testcontainers.images.builder.ImageFromDockerfile;
 import org.testcontainers.postgresql.PostgreSQLContainer;
+import org.testcontainers.utility.DockerImageName;
 
 /**
  * One throwaway Postgres for all the tests, set up like a small copy of the lab.
@@ -63,7 +66,12 @@ final class TestDatabase {
 
     private static synchronized PostgreSQLContainer container() throws SQLException {
         if (postgres == null) {
-            PostgreSQLContainer pg = new PostgreSQLContainer("postgres:18")
+            // Same Postgres 18 + HypoPG image as the lab (cached by Docker).
+            String imageId = new ImageFromDockerfile("querysmith-test-db", false)
+                    .withDockerfile(Path.of("db/Dockerfile"))
+                    .get();
+            DockerImageName image = DockerImageName.parse(imageId).asCompatibleSubstituteFor("postgres");
+            PostgreSQLContainer pg = new PostgreSQLContainer(image)
                     .withDatabaseName(DATABASE)
                     .withUsername("postgres")
                     .withPassword("postgres")
@@ -80,6 +88,7 @@ final class TestDatabase {
     private static void setUp() throws SQLException {
         String[] statements = {
             "CREATE EXTENSION pg_stat_statements",
+            "CREATE EXTENSION hypopg",
 
             "CREATE TABLE products (id int PRIMARY KEY, name text NOT NULL)",
             "INSERT INTO products SELECT g, 'product ' || g FROM generate_series(1, 100) g",
